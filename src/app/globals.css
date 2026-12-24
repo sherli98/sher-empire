@@ -1,0 +1,25 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Schibsted Grotesk Variable", system-ui, sans-serif;
+  --color-obsidian: #09090f;
+  --color-slate-card: #12121b;
+  --color-raised: #1b1b28;
+  --color-line: #28283a;
+  --color-ink: #eeedf6;
+  --color-dim: #a3a1b8;
+  --color-violet-deep: #8b5cf6;
+  --color-violet-soft: #a78bfa;
+  --color-gain: #34d399;
+  --color-loss: #fb7185;
+  --color-warn: #fbbf24;
+}
+@layer base {
+  html { background: var(--color-obsidian); color-scheme: dark; scroll-padding-top: 5rem; -webkit-text-size-adjust: 100%; }
+  body { color: var(--color-ink); -webkit-tap-highlight-color: transparent; }
+  button, select, summary { cursor: pointer; }
+  button:disabled { cursor: not-allowed; opacity: .5; }
+  :focus-visible { outline: 2px solid var(--color-violet-soft); outline-offset: 2px; }
+  dialog::backdrop { background: rgb(4 4 8 / .75); }
+}
+@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }

@@ -1,0 +1,131 @@
+name: Sher Empire scan and controls
+
+on:
+  schedule:
+    - cron: "2-59/5 * * * *"
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      action:
+        description: What to do
+        type: choice
+        default: scan
+        options: [scan, stop trading, resume trading, change setting, new paper run, approve gate, backtest]
+      confirm:
+        description: Type YES for anything except scan and backtest
+        type: string
+      setting:
+        description: Setting to change (names ending in Pct, and the fee, are typed in percent)
+        type: choice
+        options: [riskPct, minLeverage, maxLeverage, minMarginUsd, maxPortfolioMarginPct, maxOpenPositions, maxHoldMinutes, scanIntervalMinutes, minConviction, cooldownMinutes, stopAtrMult, trailAtrMult, tp1R, tp2R, dailyLossHaltPct, maxDrawdownHaltPct, takerFeeRate]
+      value:
+        description: New value for the setting
+        type: string
+      symbol:
+        description: Backtest market
+        type: choice
+        options: [BTC, ETH, SOL, XRP, DOGE, XAU, XAG, WTI, SPY, QQQ, NVDA, AAPL, TSLA, AMZN, JPM, XOM, LLY, EURUSD, USDJPY]
+      days:
+        description: Backtest days
+        type: choice
+        default: "7"
+        options: ["3", "7", "14"]
+
+# One run at a time, so two scans never work from the same saved state.
+# Waiting runs queue up, so a scheduled scan cannot replace a pending "stop trading".
+concurrency:
+  group: sher-empire
+  queue: max
+
+permissions: {}
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: write
+      actions: read
+    outputs:
+      published: ${{ steps.pages.outcome == 'success' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build:site
+      - name: Restore saved state
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p state
+          # Only state written by this repository's main branch counts, never a fork's.
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=sher-state&per_page=30" --jq "[.artifacts[] | select(.expired == false and .workflow_run.head_branch == \"main\" and .workflow_run.head_repository_id == $GITHUB_REPOSITORY_ID)][0].id // empty")
+          if [ -n "$id" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > state.zip
+            unzip -qo state.zip state.json.gz -d state
+            rm state.zip
+          else
+            code=0; git ls-remote --exit-code origin refs/heads/state >/dev/null || code=$?
+            if [ "$code" = 0 ]; then
+              git fetch -q --depth 1 origin state
+              git show FETCH_HEAD:state.json.gz > state/state.json.gz
+            elif [ "$code" != 2 ]; then
+              echo "Could not check for a backup, stopping so the account is not reset."; exit 1
+            fi
+          fi
+      - name: Scan
+        env:
+          ACTION: ${{ inputs.action }}
+          CONFIRM: ${{ inputs.confirm }}
+          SETTING: ${{ inputs.setting }}
+          VALUE: ${{ inputs.value }}
+          SYMBOL: ${{ inputs.symbol }}
+          DAYS: ${{ inputs.days }}
+          ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+          ALERT_WEBHOOK_SECRET: ${{ secrets.ALERT_WEBHOOK_SECRET }}
+          MACRO_CALENDAR_JSON: ${{ vars.MACRO_CALENDAR_JSON }}
+        run: npx tsx scripts/pages-scan.ts
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sher-state
+          path: state/state.json.gz
+          retention-days: 14
+      - name: Daily backup to the state branch
+        run: |
+          set -euo pipefail
+          today=$(date -u +%F)
+          if git ls-remote --exit-code origin refs/heads/state >/dev/null; then
+            git fetch -q --depth 1 origin state
+            if [ "$(git log -1 --format=%s FETCH_HEAD)" = "Backup $today" ]; then exit 0; fi
+          fi
+          blob=$(git hash-object -w state/state.json.gz)
+          tree=$(printf '100644 blob %s\tstate.json.gz\n' "$blob" | git mktree)
+          export GIT_AUTHOR_NAME=sher-empire GIT_AUTHOR_EMAIL=actions@users.noreply.github.com GIT_COMMITTER_NAME=sher-empire GIT_COMMITTER_EMAIL=actions@users.noreply.github.com
+          git push -q --force origin "$(git commit-tree "$tree" -m "Backup $today"):refs/heads/state"
+      - id: pages
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: out
+      - name: Report a problem
+        run: if [ -f state/problem.txt ]; then cat state/problem.txt; exit 1; fi
+
+  deploy:
+    needs: scan
+    # Still publish when the scan reported a problem but produced a site.
+    if: ${{ !cancelled() && needs.scan.outputs.published == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
